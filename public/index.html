@@ -1626,7 +1626,8 @@ function openProfile(nick) {
       socket.emit('gifts_mine', {}, balance => {
         if (balance?.ok) marketButton.textContent = '🛍 Маркет · ⭐ ' + balance.stars;
       });
-      actions.append(marketButton);
+      actions.append(marketButton,
+        el('button', { class: 'btn ghost', onclick: openPromoRedeem }, '🎟️ Промокод'));
     } else {
       actions.append(el('button', { class: 'btn', onclick: () => { closeModal(); openChat(nick); } }, t('writeMsg')),
         el('button', { class: 'btn danger', onclick: () => blockUser(nick) }, t('blockBtn')));
@@ -2348,6 +2349,44 @@ function openAdminGroups() {
   });
 }
 
+function openPromoRedeem() {
+  const field = el('input', { class: 'field', type: 'text', placeholder: 'Введи промокод', maxlength: '32', style: 'width:100%;text-transform:uppercase;margin:8px 0' });
+  openModal([
+    el('div', { class: 'acc-head' }, '🎟️ Активувати промокод'),
+    field,
+    el('button', { class: 'btn', style: 'width:100%', onclick: () => {
+      const promo = field.value.trim();
+      if (!promo) return toast('Введи промокод');
+      socket.emit('promo_redeem', { promo }, res => {
+        if (!res?.ok) return toast(res?.error === 'already_redeemed' ? 'Ти вже використовував цей промокод' : res?.error === 'invalid_promo' ? 'Промокод недійсний або видалений' : 'Не вдалося активувати промокод');
+        closeModal(); toast(`Успішно! +${res.gained} ⭐ · Баланс: ${res.stars} ⭐`);
+      });
+    } }, 'Отримати зірки')
+  ]);
+}
+
+function openAdminPromos() {
+  adminCall('admin_promo_list', {}, res => {
+    const codeField = el('input', { class: 'field', type: 'text', placeholder: 'Назва промокоду (наприклад GIGI2026)', maxlength: '32', style: 'width:100%;text-transform:uppercase;margin:6px 0' });
+    const starsField = el('input', { class: 'field', type: 'number', min: '1', max: '1000000', placeholder: 'Скільки зірок видавати', style: 'width:100%;margin:6px 0' });
+    const items = (res.items || []).map(p => el('div', { class: 'acc-row' },
+      el('div', { class: 'meta' }, el('div', { class: 'name' }, p.code + ' · ⭐ ' + p.stars), el('div', { class: 'sub' }, 'Використано: ' + p.redeemed)),
+      el('button', { class: 'btn danger', onclick: () => { if (!confirm('Видалити промокод ' + p.code + '?')) return; adminCall('admin_promo_delete', { id: p.id }, () => openAdminPromos()); } }, 'Видалити')));
+    openModal([
+      el('div', { class: 'acc-head' }, '🎟️ Керування промокодами'),
+      el('div', { class: 'sub' }, 'Створи код і вкажи, скільки зірок отримає користувач. Кожен акаунт може використати один код лише один раз.'),
+      codeField, starsField,
+      el('button', { class: 'btn', style: 'width:100%;margin:4px 0 12px', onclick: () => {
+        const promo = codeField.value.trim().toUpperCase(); const stars = Number(starsField.value);
+        if (!/^[A-Z0-9_-]{3,32}$/.test(promo) || !Number.isSafeInteger(stars) || stars < 1 || stars > 1000000) return toast('Перевір промокод і кількість зірок');
+        adminCall('admin_promo_create', { promo, stars }, r => { toast('Промокод створено'); openAdminPromos(); });
+      } }, '➕ Створити промокод'),
+      el('div', { class: 'acc-head' }, 'Збережені промокоди'),
+      ...(items.length ? items : [el('div', { class: 'empty' }, 'Промокодів поки немає')])
+    ]);
+  });
+}
+
 function openAdminSettings() {
   adminCall('admin_complaints', {}, res => openAdminSettingsWithCount(Array.isArray(res.items) ? res.items.length : 0));
 }
@@ -2357,6 +2396,7 @@ function openAdminSettingsWithCount(count) {
       el('div', { class: 'acc-head' }, t('adminSettingsTitle')),
       el('div', { class: 'pf-actions', style: 'margin-bottom:10px' },
         el('button', { class: 'btn ghost', onclick: () => { closeModal(); adminLoadAccounts(); } }, t('accountsBtn')),
+        el('button', { class: 'btn ghost', onclick: openAdminPromos }, '🎟️ Промокоди'),
         el('button', { class: 'btn ghost', onclick: () => { closeModal(); $('storyBtn').click(); } }, t('gigiStoryBtn')),
         el('button', { class: 'btn ghost', onclick: () => { closeModal(); $('storyPhotoBtn').click(); } }, t('gigiStoryPhotoBtn')),
         el('button', { class: 'btn ghost', onclick: () => { closeModal(); $('bgInput').click(); } }, t('bgSetBtn')),
