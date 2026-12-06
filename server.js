@@ -222,12 +222,6 @@ CREATE TABLE IF NOT EXISTS app_settings (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS promo_codes (
-  id SERIAL PRIMARY KEY, code TEXT NOT NULL UNIQUE, stars INTEGER NOT NULL CHECK (stars > 0), created_by TEXT NOT NULL, created_at DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE
-);
-CREATE TABLE IF NOT EXISTS promo_redemptions (
-  promo_id INTEGER NOT NULL REFERENCES promo_codes(id) ON DELETE CASCADE, nickname TEXT NOT NULL, redeemed_at DOUBLE PRECISION NOT NULL, PRIMARY KEY (promo_id, nickname)
-);
 CREATE TABLE IF NOT EXISTS complaints (
   id SERIAL PRIMARY KEY,
   from_nick TEXT NOT NULL,
@@ -1309,67 +1303,6 @@ io.on('connection', async socket => {
     }
     io.emit('group_deleted', { id });
     ack?.({ ok: true });
-  });
-
-  // Promo codes: admins create/delete them; each account can redeem a code once.
-  on('admin_promo_create', async (payload, ack) => {
-    const me = socketNick.get(socket.id);
-    if (!me) return ack?.({ ok: false, error: 'not_logged_in' });
-    if (!adminOk(payload?.code)) return ack?.({ ok: false, error: 'bad_code' });
-    const code = String(payload?.promo || '').trim().toUpperCase();
-    const stars = Number(payload?.stars);
-    if (!/^[A-Z0-9_-]{3,32}$/.test(code) || !Number.isSafeInteger(stars) || stars < 1 || stars > 1000000)
-      return ack?.({ ok: false, error: 'invalid' });
-    try {
-      const row = await db.one('INSERT INTO promo_codes (code, stars, created_by, created_at) VALUES ($1,$2,$3,$4) RETURNING id, code, stars, created_at', [code, stars, me, Date.now()]);
-      await auditAdmin(me, 'promo_create', code, `${stars} stars`);
-      ack?.({ ok: true, promo: row });
-    } catch (e) { if (e.code === '23505') return ack?.({ ok: false, error: 'exists' }); throw e; }
-  });
-
-  on('admin_promo_list', async (payload, ack) => {
-    const me = socketNick.get(socket.id);
-    if (!me) return ack?.({ ok: false, error: 'not_logged_in' });
-    if (!adminOk(payload?.code)) return ack?.({ ok: false, error: 'bad_code' });
-    const rows = await db.all(`SELECT p.id, p.code, p.stars, p.created_at, p.active,
-      (SELECT COUNT(*)::int FROM promo_redemptions r WHERE r.promo_id=p.id) AS redeemed
-      FROM promo_codes p ORDER BY p.id DESC`);
-    ack?.({ ok: true, items: rows });
-  });
-
-  on('admin_promo_delete', async (payload, ack) => {
-    const me = socketNick.get(socket.id);
-    if (!me) return ack?.({ ok: false, error: 'not_logged_in' });
-    if (!adminOk(payload?.code)) return ack?.({ ok: false, error: 'bad_code' });
-    const id = Number(payload?.id);
-    if (!Number.isSafeInteger(id) || id < 1) return ack?.({ ok: false, error: 'invalid' });
-    const row = await db.one('DELETE FROM promo_codes WHERE id=$1 RETURNING code', [id]);
-    if (!row) return ack?.({ ok: false, error: 'not_found' });
-    await auditAdmin(me, 'promo_delete', row.code);
-    ack?.({ ok: true });
-  });
-
-  on('promo_redeem', async (payload, ack) => {
-    const me = socketNick.get(socket.id);
-    if (!me) return ack?.({ ok: false, error: 'not_logged_in' });
-    const code = String(payload?.promo || '').trim().toUpperCase();
-    if (!code || code.length > 32) return ack?.({ ok: false, error: 'invalid' });
-    try {
-      let result;
-      await tx(async c => {
-        const promo = await c.query('SELECT id, stars FROM promo_codes WHERE code=$1 AND active=TRUE FOR UPDATE', [code]);
-        if (!promo.rowCount) throw Object.assign(new Error('invalid_promo'), { code: 'invalid_promo' });
-        const p = promo.rows[0];
-        const claimed = await c.query('INSERT INTO promo_redemptions (promo_id,nickname,redeemed_at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING promo_id', [p.id, me, Date.now()]);
-        if (!claimed.rowCount) throw Object.assign(new Error('already_redeemed'), { code: 'already_redeemed' });
-        const user = await c.query('UPDATE users SET stars=stars+$1 WHERE nickname=$2 RETURNING stars', [p.stars, me]);
-        result = { stars: user.rows[0].stars, gained: p.stars };
-      });
-      ack?.({ ok: true, ...result });
-    } catch (e) {
-      if (['invalid_promo','already_redeemed'].includes(e.code)) return ack?.({ ok: false, error: e.code });
-      throw e;
-    }
   });
 
   // Invite reward: 15 stars, once per day per account.
